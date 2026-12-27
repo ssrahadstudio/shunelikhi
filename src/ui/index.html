@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShuneLikhi</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bg"></div>
+<div class="scroll" id="scroll">
+  <header class="topbar">
+    <div class="brand">
+      <div class="orb"><span></span></div>
+      <div>
+        <div class="brand-name">ShuneLikhi</div>
+        <div class="brand-sub">শুনে লিখি · SS Rahad Studio</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="ready-pill" id="readyPill"><i></i><span id="readyText">READY</span></div>
+      <button class="btn3d primary" id="navBtn">Settings</button>
+    </div>
+  </header>
+
+  <!-- ============ HOME ============ -->
+  <main id="homeView" class="view">
+    <div class="home-grid">
+      <div class="col-main">
+        <section class="card tilt" id="youSaidCard">
+          <div class="card-head"><h2>YOU SAID</h2><span class="accent" id="youSaidTime"></span></div>
+          <div class="matrix" id="matrixWord">ShuneLikhi</div>
+          <div class="wave" id="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <p class="sentence" id="lastSentence">Nothing yet — hold Right Alt and speak Bengali.</p>
+          <div class="row-end"><button class="btn3d" id="copyLastBtn">Copy last</button></div>
+        </section>
+
+        <section class="card tilt">
+          <div class="card-head"><h2>SHORTCUTS</h2><span class="accent">hold &amp; speak</span></div>
+          <div class="shortcut-row">
+            <div class="shortcut"><span class="lang-tag bn">Bengali</span><span class="key-chip" id="banglaChipHome">Right Alt</span></div>
+            <div class="shortcut"><span class="lang-tag en">English</span><span class="key-chip" id="englishChipHome">Right Ctrl</span></div>
+          </div>
+          <p class="note">Hold the key, speak, let go — text appears at your cursor. Tap once for hands-free, tap again to stop.</p>
+        </section>
+
+        <section class="card tilt">
+          <div class="card-head"><h2>MODE</h2><span class="accent" id="modeNote">Uses your free API key</span></div>
+          <div class="seg-row">
+            <button class="btn3d seg" id="offlineBtn">Offline</button>
+            <button class="btn3d seg active" id="cloudBtn">Cloud</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="col-side">
+        <section class="card tilt">
+          <div class="card-head"><h2>TODAY</h2><span class="accent">free limits</span></div>
+          <div class="usage"><div class="usage-top"><span>Gemini</span><b id="geminiCount">0 / ~300</b></div>
+            <div class="bar"><i id="geminiBar"></i></div></div>
+          <div class="usage"><div class="usage-top"><span>Groq backup</span><b id="groqCount">0 / ~100</b></div>
+            <div class="bar"><i id="groqBar"></i></div></div>
+          <p class="note">App-reported estimate. When the Gemini limit ends, Groq backup runs by itself.</p>
+        </section>
+
+        <section class="card tilt grow">
+          <div class="card-head"><h2 id="earlierHeader">EARLIER</h2>
+            <button class="btn3d small danger-ghost" id="clearHistoryBtn">Clear</button></div>
+          <div class="history" id="historyList"></div>
+        </section>
+      </div>
+    </div>
+    <footer class="foot">Made by Sami · SS Rahad Studio · <span id="versionText"></span></footer>
+  </main>
+
+  <!-- ============ SETTINGS ============ -->
+  <main id="settingsView" class="view hidden">
+    <div class="settings-col">
+      <section class="card tilt">
+        <div class="card-head"><h2>PROVIDER</h2><span class="accent">cloud only — no download</span></div>
+        <div class="seg-row">
+          <button class="btn3d seg" id="geminiBtn">Gemini</button>
+          <button class="btn3d seg" id="groqBtn">Groq</button>
+          <button class="btn3d seg" id="offlineBtn2">Offline</button>
+        </div>
+        <p class="note" id="providerNote">Uses your free API key.</p>
+      </section>
+
+      <section class="card tilt">
+        <div class="card-head"><h2>API KEYS</h2><span class="accent">stored encrypted on this PC</span></div>
+        <label class="field-label">Gemini API key <span class="key-state" id="geminiKeyState"></span></label>
+        <div class="field-row">
+          <input type="password" id="geminiKeyInput" placeholder="Paste Gemini key" autocomplete="off" spellcheck="false">
+          <button class="btn3d small" id="getGeminiBtn">Get a free key</button>
+        </div>
+        <label class="field-label">Groq API key (optional backup) <span class="key-state" id="groqKeyState"></span></label>
+        <div class="field-row">
+          <input type="password" id="groqKeyInput" placeholder="Paste Groq key (gsk_...)" autocomplete="off" spellcheck="false">
+          <button class="btn3d small" id="getGroqBtn">Get a free key</button>
+        </div>
+        <p class="note">Leave a box empty to keep the saved key. Paste a new key to replace it.</p>
+        <div class="row-gap">
+          <button class="btn3d primary" id="saveKeysBtn">Save</button>
+          <button class="btn3d" id="testKeysBtn">Test key</button>
+          <button class="btn3d danger-ghost" id="clearKeysBtn">Remove keys</button>
+        </div>
+        <p class="status" id="keyStatus"></p>
+      </section>
+
+      <section class="card tilt">
+        <div class="card-head"><h2>SHORTCUTS</h2><span class="accent">click a chip, press a key</span></div>
+        <div class="shortcut-row">
+          <div class="shortcut"><span class="lang-tag bn">Bengali</span>
+            <button class="btn3d key-btn" id="banglaChipSet">Right Alt</button>
+            <button class="btn3d small ghost" id="banglaResetBtn">Reset</button></div>
+          <div class="shortcut"><span class="lang-tag en">English</span>
+            <button class="btn3d key-btn" id="englishChipSet">Right Ctrl</button>
+            <button class="btn3d small ghost" id="englishResetBtn">Reset</button></div>
+        </div>
+        <p class="status" id="shortcutStatus"></p>
+      </section>
+
+      <section class="card tilt">
+        <div class="card-head"><h2>MICROPHONE</h2><span class="accent">listening device</span></div>
+        <div class="field-row">
+          <select id="micSelect"></select>
+          <button class="btn3d small" id="testMicBtn">Test mic</button>
+        </div>
+        <p class="status" id="micStatus"></p>
+      </section>
+
+      <section class="card tilt">
+        <div class="card-head"><h2>GENERAL</h2><span class="accent">your choices</span></div>
+        <div class="toggle-row">
+          <div><div class="toggle-title">Open at login (auto-start)</div>
+          <div class="note">Starts quietly in the tray when you log in.</div></div>
+          <button class="toggle" id="loginToggle" role="switch"><i></i><span>ON</span></button>
+        </div>
+        <div class="toggle-row">
+          <div><div class="toggle-title">Live preview</div>
+          <div class="note">Shows words above the floating bar while you speak. Uses a little extra free quota.</div></div>
+          <button class="toggle" id="liveToggle" role="switch"><i></i><span>ON</span></button>
+        </div>
+        <label class="field-label">Floating bar</label>
+        <div class="seg-row">
+          <button class="btn3d seg" id="pillAutoBtn">Only while dictating</button>
+          <button class="btn3d seg" id="pillAlwaysBtn">Always visible</button>
+        </div>
+        <div class="row-gap top-gap">
+          <button class="btn3d small ghost" id="openLogBtn">Open log</button>
+          <button class="btn3d small ghost" id="copyLastBtn2">Copy last dictation</button>
+        </div>
+      </section>
+      <footer class="foot">Made by Sami · SS Rahad Studio</footer>
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
