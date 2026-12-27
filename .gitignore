@@ -1,0 +1,42 @@
+# .NET build output
+bin/
+obj/
+publish/
+*.user
+*.suo
+*.pdb
+
+# Local settings, keys, logs — never commit these
+settings.txt
+*.log
+.env
+.env.*
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
+.idea/
+
+# Installer build output
+ShuneLikhi-Setup.exe
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
