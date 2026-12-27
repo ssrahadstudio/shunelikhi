@@ -4,14 +4,24 @@ using System.Runtime.InteropServices;
 
 namespace ShuneLikhi;
 
-/// Compact floating bottom bar, styled like the reference Sami chose:
-/// a small dark rectangle centred just above the taskbar, thin subtle
-/// border, small status dots, plain status text, X at the right.
-/// Never steals focus (WS_EX_NOACTIVATE), so the app Sami is typing
-/// in keeps the cursor. All icons are drawn with vector shapes — no
-/// icon-font/emoji glyphs, so nothing can render as a tofu box.
-/// The window shape comes from a clipped Region, not a transparency
-/// key, so there is no coloured fringe around the edge.
+/// Floating liquid-glass footer popup (approved preview, v2.5.1):
+/// full transparent Apple-style glass pill above the taskbar, slight
+/// black tint only, black text, real Gaussian-style blur of what is
+/// behind it, glass orb, Bengali/English chip, black wave bars,
+/// timer, live-preview glass card above. Never steals focus
+/// (WS_EX_NOACTIVATE).
+///
+/// Why v2.5.0 still looked like the old dark pill on Sami's laptop:
+/// the layered window was fed via Bitmap.GetHbitmap, which does not
+/// deliver premultiplied per-pixel alpha to UpdateLayeredWindow, so
+/// the low-alpha white/black glass gradient rendered essentially
+/// OPAQUE (white top, near-black bottom). The acrylic accent policy
+/// also conflicted with the per-pixel-alpha layered window and
+/// painted the whole rectangle. Fix: premultiplied-alpha DIB section
+/// (CreateDIBSection) + backdrop capture blurred in-memory (captured
+/// before showing, never saved) drawn inside the glass shape; if
+/// capture fails, genuine low-alpha transparent glass. No acrylic
+/// accent, no opaque fallback, ever.
 public sealed class PillForm : Form
 {
     public event Action? MicClicked;
@@ -32,6 +42,12 @@ public sealed class PillForm : Form
     private readonly System.Windows.Forms.Timer _rise = new() { Interval = 15 };
     private int _riseTargetTop;
     private bool _rising;
+    private Bitmap? _cached;
+    private Bitmap? _backdrop;          // blurred capture of what is behind
+    private Rectangle _backdropRect;    // screen rect _backdrop covers
+    private bool _glassLogged;
+    private byte _fadeAlpha = 255;
+    private const int Pad = 14;         // shadow margin around the glass
 
     private const int Radius = 32;
     private string _liveText = "";
@@ -48,10 +64,11 @@ public sealed class PillForm : Form
         Invalidate();
     }
     public int BarHeight => 64;
-    public int LiveHeight => _mode == PillMode.Listening && _liveText.Length > 0 ? 74 : 0;
+    private const int LiveMaxHeight = 74;
+    public int LiveHeight => _mode == PillMode.Listening && _liveText.Length > 0 ? LiveMaxHeight : 0;
     private void ResizeForContent()
     {
-        int h = BarHeight + LiveHeight + (LiveHeight > 0 ? 10 : 0);
+        int h = BarHeight + LiveHeight + (LiveHeight > 0 ? 10 : 0) + Pad * 2;
         if (h == Height) return;
         int bottom = Bottom;
         Height = h;
@@ -66,8 +83,8 @@ public sealed class PillForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        Size = new Size(460, 64);
-        BackColor = Color.FromArgb(245, 245, 245);
+        Size = new Size(460 + Pad * 2, 64 + Pad * 2);
+        BackColor = Color.FromArgb(245, 243, 255); // layered window paints per-pixel alpha; opaque base avoids transparent-background crash
         DoubleBuffered = true;
         PlaceDefault();
         ApplyRegion();
@@ -78,12 +95,17 @@ public sealed class PillForm : Form
         _anim.Start();
         _rise.Tick += (_, _) =>
         {
-            Top -= 3;
+            int remaining = Top - _riseTargetTop;
+            Top -= Math.Max(1, remaining / 3);   // ease-out rise from below
+            _fadeAlpha = (byte)Math.Min(255, _fadeAlpha + 45);
+            RenderLayered(repaint: false);
             if (Top <= _riseTargetTop)
             {
                 Top = _riseTargetTop;
+                _fadeAlpha = 255;
                 _rising = false;
                 _rise.Stop();
+                RenderLayered(repaint: false);
             }
         };
         VisibleChanged += (_, _) =>
@@ -94,6 +116,7 @@ public sealed class PillForm : Form
                 // the next appearance (and the saved position) is right.
                 _rise.Stop();
                 _rising = false;
+                _fadeAlpha = 255;
                 Top = _riseTargetTop;
             }
         };
@@ -104,8 +127,10 @@ public sealed class PillForm : Form
     public void ShowWithRise()
     {
         if (Visible) { TopMost = true; return; }
+        CaptureBackdrop();   // before visible, so the pill is not in it
         _riseTargetTop = Top;
-        Top = _riseTargetTop + 12;
+        Top = _riseTargetTop + 14;
+        _fadeAlpha = 40;
         _rising = true;
         Show();
         TopMost = true;
@@ -117,8 +142,10 @@ public sealed class PillForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        AcrylicEnabled = GlassBlur.TryEnableAcrylic(Handle);
-        Log.Write("Popup acrylic blur: " + (AcrylicEnabled ? "on" : "fallback translucent glass"));
+        // No acrylic accent policy: it conflicts with the per-pixel
+        // alpha layered window (paints the whole rectangle). Blur
+        // comes from the in-memory backdrop capture instead.
+        AcrylicEnabled = false;
     }
 
     // Per-pixel alpha rendering: the glass is genuinely transparent
@@ -137,12 +164,72 @@ public sealed class PillForm : Form
     private struct BlendFunction
     { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
 
-    private void RenderLayered()
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfo bmi,
+        uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint Size; public int Width; public int Height;
+        public ushort Planes; public ushort BitCount; public uint Compression;
+        public uint SizeImage; public int XPels; public int YPels;
+        public uint ClrUsed; public uint ClrImportant;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfo { public BitmapInfoHeader Header; public uint Colors; }
+
+    /// Capture what is behind the popup (max size, bottom-centred so
+    /// the live card area is included) and blur it in memory only.
+    /// Never saved to disk, never logged.
+    private void CaptureBackdrop()
+    {
+        try
+        {
+            int w = Math.Max(Width, 680);
+            int h = BarHeight + LiveMaxHeight + 10 + Pad * 2;
+            int cx = Left + Width / 2;
+            var rect = new Rectangle(cx - w / 2, Bottom - h, w, h);
+            using var shot = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(shot))
+                g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+            // Gaussian-style blur: shrink hard, grow back smooth.
+            int sw = Math.Max(8, w / 9), sh = Math.Max(8, h / 9);
+            using var small = new Bitmap(sw, sh, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(small))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                g.DrawImage(shot, 0, 0, sw, sh);
+            }
+            var blurred = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(blurred))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                g.DrawImage(small, new Rectangle(0, 0, w, h),
+                    new RectangleF(0.5f, 0.5f, sw - 1, sh - 1), GraphicsUnit.Pixel);
+            }
+            _backdrop?.Dispose();
+            _backdrop = blurred;
+            _backdropRect = rect;
+            if (!_glassLogged)
+            { Log.Write("Popup glass: backdrop-blur capture (liquid glass)"); _glassLogged = true; }
+        }
+        catch (Exception ex)
+        {
+            _backdrop?.Dispose(); _backdrop = null;
+            if (!_glassLogged)
+            { Log.Write("Popup glass: transparent fallback (capture failed: " + ex.GetType().Name + ")"); _glassLogged = true; }
+        }
+        _cached?.Dispose(); _cached = null;
+    }
+
+    private void RenderLayered(bool repaint = true)
     {
         if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
-        using var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp))
+        if (repaint || _cached == null || _cached.Width != Width || _cached.Height != Height)
         {
+            _cached?.Dispose();
+            _cached = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(_cached);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
             g.Clear(Color.Transparent);
@@ -150,13 +237,52 @@ public sealed class PillForm : Form
         }
         IntPtr screenDc = GetDC(IntPtr.Zero);
         IntPtr memDc = CreateCompatibleDC(screenDc);
-        IntPtr hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
+        var bmi = new BitmapInfo
+        {
+            Header = new BitmapInfoHeader
+            {
+                Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                Width = Width, Height = -Height, // top-down
+                Planes = 1, BitCount = 32, Compression = 0, // BI_RGB
+            }
+        };
+        IntPtr hBitmap = CreateDIBSection(screenDc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+        if (hBitmap == IntPtr.Zero || bits == IntPtr.Zero)
+        { DeleteDC(memDc); ReleaseDC(IntPtr.Zero, screenDc); return; }
+        // Copy pixels PREMULTIPLIED by alpha — UpdateLayeredWindow
+        // with AC_SRC_ALPHA requires this; GetHbitmap did not do it,
+        // which is why the glass rendered opaque in v2.5.0.
+        var data = _cached.LockBits(new Rectangle(0, 0, Width, Height),
+            ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = Math.Abs(data.Stride);
+            var row = new byte[stride];
+            for (int y = 0; y < Height; y++)
+            {
+                Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, Width * 4);
+                for (int x = 0; x < Width; x++)
+                {
+                    int i = x * 4;
+                    int a = row[i + 3];
+                    if (a == 0) { row[i] = row[i + 1] = row[i + 2] = 0; }
+                    else if (a != 255)
+                    {
+                        row[i]     = (byte)(row[i]     * a / 255);
+                        row[i + 1] = (byte)(row[i + 1] * a / 255);
+                        row[i + 2] = (byte)(row[i + 2] * a / 255);
+                    }
+                }
+                Marshal.Copy(row, 0, bits + y * Width * 4, Width * 4);
+            }
+        }
+        finally { _cached.UnlockBits(data); }
         IntPtr old = SelectObject(memDc, hBitmap);
         var size = new Size(Width, Height);
         var src = new Point(0, 0);
         var dst = new Point(Left, Top);
         var blend = new BlendFunction
-        { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+        { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = _fadeAlpha, AlphaFormat = 1 };
         UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
         SelectObject(memDc, old);
         DeleteObject(hBitmap);
@@ -165,7 +291,7 @@ public sealed class PillForm : Form
     }
 
     protected override void OnPaint(PaintEventArgs e) => RenderLayered();
-    protected override void OnMove(EventArgs e) { base.OnMove(e); if (Visible) RenderLayered(); }
+    protected override void OnMove(EventArgs e) { base.OnMove(e); if (Visible) RenderLayered(repaint: false); }
     protected override void OnResize(EventArgs e) { base.OnResize(e); ApplyRegion(); if (Visible) RenderLayered(); }
 
 
@@ -184,10 +310,18 @@ public sealed class PillForm : Form
     private Rectangle WorkArea =>
         Screen.FromPoint(new Point(Left + Width / 2, Top + Height / 2)).WorkingArea;
 
+    /// Bottom gap above taskbar, scaled for display DPI.
+    private int ScaledBottomMargin =>
+        (int)Math.Round(PillLogic.BottomMargin * DeviceDpi / 96.0);
+
     private void PlaceDefault()
     {
+        // WorkingArea already excludes the taskbar. Anchor by the
+        // window BOTTOM with a clear margin; the live card grows
+        // upward from that bottom, so popup + card stay fully visible.
         var wa = Screen.PrimaryScreen!.WorkingArea;
-        var (x, y) = PillLogic.DefaultPosition(wa.X, wa.Y, wa.Width, wa.Height, Width);
+        var (x, y) = PillLogic.DefaultPosition(wa.X, wa.Y, wa.Width, wa.Height,
+            Width, Height, ScaledBottomMargin);
         Location = new Point(x, y);
     }
 
@@ -195,21 +329,18 @@ public sealed class PillForm : Form
     public void RestorePosition(int x, int y)
     {
         var wa = Screen.FromPoint(new Point(x, y)).WorkingArea;
-        var (cx, cy) = PillLogic.ClampPosition(x, y, wa.X, wa.Y, wa.Width, wa.Height, Width);
+        var (cx, cy) = PillLogic.ClampPosition(x, y, wa.X, wa.Y, wa.Width, wa.Height,
+            Width, Height, ScaledBottomMargin);
         Location = new Point(cx, cy);
     }
 
     private void ApplyRegion()
     {
-        using var bar = Rounded(new Rectangle(0, BarTop, Width, BarHeight), Radius);
-        var region = new Region(bar);
-        if (LiveHeight > 0)
-        {
-            using var card = Rounded(new Rectangle(6, 2, Width - 12, LiveHeight), 20);
-            region.Union(card);
-        }
-        Region?.Dispose();
-        Region = region;
+        // v2.4.2: NO window Region. Per-pixel alpha already defines
+        // the rounded glass shape; the old Region clip caused hard
+        // edges and light fringe rectangles around the footer.
+        Region = null;
+        _cached?.Dispose(); _cached = null;
     }
 
     public void SetState(string status, PillMode mode, DictLang lang)
@@ -221,7 +352,7 @@ public sealed class PillForm : Form
         _mode = mode;
         _lang = lang;
         ResizeForContent();
-        int newWidth = Math.Max(460, PillLogic.WidthFor(mode, status) + 110);
+        int newWidth = Math.Max(460, PillLogic.WidthFor(mode, status) + 110) + Pad * 2;
         if (newWidth != Width)
         {
             // Keep the bar anchored by its centre + bottom edge so it
@@ -232,96 +363,123 @@ public sealed class PillForm : Form
             var wa = WorkArea;
             var (x, y) = PillLogic.ClampPosition(
                 centreX - Width / 2, bottom - Height,
-                wa.X, wa.Y, wa.Width, wa.Height, Width);
-            Location = new Point(x, bottom - Height);
+                wa.X, wa.Y, wa.Width, wa.Height, Width,
+                Height, ScaledBottomMargin);
+            Location = new Point(x, y);
             ApplyRegion();
         }
         Invalidate();
     }
 
     // ---- hit areas (right-hand buttons depend on state) ----
-    private Rectangle MicRect => new(10, BarTop + BarHeight / 2 - 19, 38, 38);
+    private Rectangle MicRect => new(Pad + 10, BarTop + BarHeight / 2 - 19, 38, 38);
     private bool ShowGearHide => _mode is PillMode.Ready or PillMode.Done or PillMode.Error;
-    private Rectangle GearRect => new(Width - 84, BarTop + BarHeight / 2 - 17, 34, 34);
-    private Rectangle HideRect => new(Width - 44, BarTop + BarHeight / 2 - 17, 34, 34);
-    private Rectangle CancelRect => new(Width - 44, BarTop + BarHeight / 2 - 17, 34, 34);
+    private Rectangle GearRect => new(Width - Pad - 84, BarTop + BarHeight / 2 - 17, 34, 34);
+    private Rectangle HideRect => new(Width - Pad - 44, BarTop + BarHeight / 2 - 17, 34, 34);
+    private Rectangle CancelRect => new(Width - Pad - 44, BarTop + BarHeight / 2 - 17, 34, 34);
 
-    private int BarTop => Height - BarHeight;
+    private int BarTop => Height - Pad - BarHeight;
 
     private void PaintGlass(Graphics g)
     {
         // Live preview glass card above the bar.
         if (LiveHeight > 0)
         {
-            var card = new Rectangle(6, 2, Width - 12, LiveHeight);
+            var card = new Rectangle(Pad, Pad - 6, Width - Pad * 2, LiveHeight);
             DrawGlassSurface(g, card, 20);
             using var tagF = AppFonts.Header(10f);
             using var tagB = new SolidBrush(Color.FromArgb(255, 63, 63, 70));
             g.DrawString("LIVE PREVIEW", tagF, tagB, card.X + 16, card.Y + 8);
-            using var liveF = _lang == DictLang.Bangla ? AppFonts.Bangla(17f) : AppFonts.Header(15f);
-            using var liveB = new SolidBrush(Color.FromArgb(255, 17, 17, 17));
+            bool placeholder = _liveText == "\u2026";
+            using var liveF = _lang == DictLang.Bangla && !placeholder ? AppFonts.Bangla(17f) : AppFonts.Header(15f);
+            using var liveB = new SolidBrush(placeholder
+                ? Color.FromArgb(255, 113, 113, 122) : Color.FromArgb(255, 17, 17, 17));
             var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
-            g.DrawString(_liveText, liveF, liveB,
+            g.DrawString(placeholder ? "Listening\u2026" : _liveText, liveF, liveB,
                 new RectangleF(card.X + 16, card.Y + 28, card.Width - 32, card.Height - 32), sf);
         }
         // Main liquid-glass bar.
-        DrawGlassSurface(g, new Rectangle(1, BarTop + 1, Width - 3, BarHeight - 3), Radius);
+        DrawGlassSurface(g, new Rectangle(Pad, BarTop, Width - Pad * 2, BarHeight), Radius);
 
         int textX;
         switch (_mode)
         {
             case PillMode.Listening:
                 DrawMicButton(g, recording: true);
-                textX = DrawChip(g, 58) + 8;
+                textX = DrawChip(g, Pad + 58) + 8;
                 textX = DrawWaveform(g, textX) + 8;
-                DrawStatusText(g, textX, Width - textX - 64, Color.FromArgb(255, 17, 17, 17));
+                DrawStatusText(g, textX, Width - Pad - textX - 64, Color.FromArgb(255, 17, 17, 17));
                 DrawTimer(g);
                 break;
 
             case PillMode.Transcribing:
-                textX = DrawDots(g, 16) + 10;
-                DrawStatusText(g, textX, Width - textX - 48, Color.FromArgb(255, 63, 63, 70), centre: true);
+                textX = DrawDots(g, Pad + 16) + 10;
+                DrawStatusText(g, textX, Width - Pad - textX - 48, Color.FromArgb(255, 63, 63, 70), centre: true);
                 DrawIconButton(g, CancelRect, DrawCross);
                 break;
 
             case PillMode.Done:
                 DrawCheckCircle(g, MicRect);
-                DrawStatusText(g, 58, Width - 58 - 92, Color.FromArgb(255, 17, 17, 17));
+                DrawStatusText(g, Pad + 58, Width - Pad * 2 - 58 - 92, Color.FromArgb(255, 17, 17, 17));
                 DrawIconButton(g, GearRect, DrawGear);
                 DrawIconButton(g, HideRect, DrawMinus);
                 break;
 
             case PillMode.Error:
                 DrawMicButton(g, recording: false);
-                DrawStatusText(g, 58, Width - 58 - 92, Color.FromArgb(255, 153, 27, 27));
+                DrawStatusText(g, Pad + 58, Width - Pad * 2 - 58 - 92, Color.FromArgb(255, 153, 27, 27));
                 DrawIconButton(g, GearRect, DrawGear);
                 DrawIconButton(g, HideRect, DrawMinus);
                 break;
 
             default: // Ready
                 DrawMicButton(g, recording: false);
-                DrawStatusText(g, 58, Width - 58 - 92, Color.FromArgb(255, 17, 17, 17));
+                DrawStatusText(g, Pad + 58, Width - Pad * 2 - 58 - 92, Color.FromArgb(255, 17, 17, 17));
                 DrawIconButton(g, GearRect, DrawGear);
                 DrawIconButton(g, HideRect, DrawMinus);
                 break;
         }
     }
 
-    private static void DrawGlassSurface(Graphics g, Rectangle rect, int radius)
+    private void DrawGlassSurface(Graphics g, Rectangle rect, int radius)
     {
+        // Soft shadow in the Pad margin (liquid glass floats).
+        for (int i = 5; i >= 1; i--)
+        {
+            using var sp = Rounded(Rectangle.Inflate(rect, i, i) with { Y = rect.Y - i + 6 }, radius + i);
+            using var sb = new SolidBrush(Color.FromArgb(9, 0, 0, 0));
+            g.FillPath(sb, sp);
+        }
         using var path = Rounded(rect, radius);
-        // Pure glass: mostly transparent white, slight black tint at
-        // the bottom edge, bright rim light. No colour gradient.
-        using (var brush = new LinearGradientBrush(rect,
-                   Color.FromArgb(88, 255, 255, 255),
-                   Color.FromArgb(46, 24, 24, 27), 90f))
-            g.FillPath(brush, path);
-        using (var pen = new Pen(Color.FromArgb(190, 255, 255, 255), 1.2f))
+        var state = g.Save();
+        g.SetClip(path);
+        if (_backdrop != null)
+        {
+            // Real blurred backdrop: text behind shows through, blurred.
+            int sx = Left + rect.X - _backdropRect.X;
+            int sy = Top + rect.Y - _backdropRect.Y;
+            g.DrawImage(_backdrop, rect, new Rectangle(sx, sy, rect.Width, rect.Height),
+                GraphicsUnit.Pixel);
+            // Slight white lift + slight black tint at the bottom only.
+            using var tint = new LinearGradientBrush(rect,
+                Color.FromArgb(64, 255, 255, 255),
+                Color.FromArgb(34, 10, 10, 12), 90f);
+            g.FillRectangle(tint, rect);
+        }
+        else
+        {
+            // Fallback: genuine transparent glass (low alpha), never opaque.
+            using var tint = new LinearGradientBrush(rect,
+                Color.FromArgb(72, 255, 255, 255),
+                Color.FromArgb(40, 10, 10, 12), 90f);
+            g.FillRectangle(tint, rect);
+        }
+        g.Restore(state);
+        using (var pen = new Pen(Color.FromArgb(215, 255, 255, 255), 1.2f))
             g.DrawPath(pen, path);
-        var shine = new Rectangle(rect.X + 14, rect.Y + 3, rect.Width - 28, Math.Max(8, rect.Height / 3));
-        using var shinePath = Rounded(shine, Math.Min(radius, shine.Height / 2));
-        using var shineBrush = new SolidBrush(Color.FromArgb(42, 255, 255, 255));
-        g.FillPath(shineBrush, shinePath);
+        using (var inner = new Pen(Color.FromArgb(60, 0, 0, 0), 1f))
+        using (var innerPath = Rounded(Rectangle.Inflate(rect, -1, -1), Math.Max(4, radius - 1)))
+            g.DrawPath(inner, innerPath);
     }
 
     private void DrawTimer(Graphics g)
@@ -331,7 +489,7 @@ public sealed class PillForm : Form
         using var f = AppFonts.Header(12f);
         using var b = new SolidBrush(Color.FromArgb(255, 63, 63, 70));
         var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-        g.DrawString(t, f, b, new RectangleF(Width - 58, BarTop, 46, BarHeight), sf);
+        g.DrawString(t, f, b, new RectangleF(Width - Pad - 58, BarTop, 46, BarHeight), sf);
     }
 
     private void DrawStatusText(Graphics g, int x, int width, Color color, bool centre = false)
@@ -352,8 +510,9 @@ public sealed class PillForm : Form
         string chip = _lang == DictLang.Bangla ? "Bengali" : "English";
         int w = 72;
         var rect = new Rectangle(x, BarTop + BarHeight / 2 - 14, w, 28);
-        using var path = Rounded(rect, 6);
-        using (var b = new SolidBrush(Color.FromArgb(120, 255, 255, 255))) g.FillPath(b, path);
+        using var path = Rounded(rect, 14);
+        using (var b = new SolidBrush(Color.FromArgb(110, 255, 255, 255))) g.FillPath(b, path);
+        using (var pen = new Pen(Color.FromArgb(200, 255, 255, 255), 1f)) g.DrawPath(pen, path);
         using var f = AppFonts.Header(12f);
         using var tb = new SolidBrush(Color.FromArgb(255, 17, 17, 17));
         var sf = new StringFormat
@@ -362,31 +521,24 @@ public sealed class PillForm : Form
         return rect.Right;
     }
 
-    /// Matrix-pixel wave: columns of small square blocks rising and
-    /// falling with the real mic level (smoothed), white tips on green.
+    /// Black rounded wave bars rising/falling with the real mic
+    /// level (smoothed), like the approved preview.
     private int DrawWaveform(Graphics g, int x)
     {
         _smoothLevel = MatrixWaveLogic.Smooth(_smoothLevel, LevelProvider());
-        const int columns = 12, maxRows = 7, block = 4, gap = 2, step = block + gap;
-        var heights = MatrixWaveLogic.Heights(
-            _smoothLevel, Environment.TickCount / 130.0, columns, maxRows);
+        const int bars = 14, barW = 5, gap = 3, step = barW + gap, maxH = 34;
         int centreY = BarTop + BarHeight / 2;
-        using var green = new SolidBrush(Color.FromArgb(255, 24, 24, 27));
-        using var white = new SolidBrush(Color.FromArgb(255, 82, 82, 91));
-        for (int i = 0; i < columns; i++)
+        double t = Environment.TickCount / 130.0;
+        using var brush = new SolidBrush(Color.FromArgb(255, 24, 24, 27));
+        for (int i = 0; i < bars; i++)
         {
-            int h = heights[i];
-            int bx = x + i * step;
-            // blocks stacked symmetrically around the centre line
-            for (int r = 0; r < h; r++)
-            {
-                int offset = (r - (h - 1) / 2) * step;
-                bool tip = r == 0 || r == h - 1;
-                g.FillRectangle(h > 2 && tip ? white : green,
-                    bx, centreY + offset - block / 2, block, block);
-            }
+            double wave = 0.35 + 0.65 * Math.Abs(Math.Sin(t + i * 0.85));
+            int h = Math.Max(6, (int)(maxH * Math.Clamp(_smoothLevel, 0.08, 1) * wave));
+            var r = new RectangleF(x + i * step, centreY - h / 2f, barW, h);
+            using var path = RoundedF(r, barW / 2f);
+            g.FillPath(brush, path);
         }
-        return x + columns * step;
+        return x + bars * step;
     }
 
     /// Small square status dots, like the reference processing bar.
@@ -405,12 +557,17 @@ public sealed class PillForm : Form
     private void DrawMicButton(Graphics g, bool recording)
     {
         var r = MicRect;
-        using (var b = new SolidBrush(Color.FromArgb(110, 255, 255, 255)))
+        using (var b = new SolidBrush(Color.FromArgb(105, 255, 255, 255)))
             g.FillEllipse(b, r);
         using (var pen2 = new Pen(Color.FromArgb(200, 255, 255, 255), 1.2f))
             g.DrawEllipse(pen2, r);
         if (recording)
         {
+            // expanding pulse ring, like the preview orb
+            float t = (Environment.TickCount % 1200) / 1200f;
+            int grow = (int)(t * 9);
+            using (var ring = new Pen(Color.FromArgb((int)(150 * (1 - t)), 24, 24, 27), 1.6f))
+                g.DrawEllipse(ring, Rectangle.Inflate(r, grow, grow));
             // stop square
             using var b = new SolidBrush(Color.FromArgb(255, 24, 24, 27));
             g.FillRectangle(b, r.X + 13, r.Y + 13, 12, 12);
@@ -428,7 +585,7 @@ public sealed class PillForm : Form
 
     private void DrawCheckCircle(Graphics g, Rectangle r)
     {
-        using (var b = new SolidBrush(Color.FromArgb(110, 255, 255, 255))) g.FillEllipse(b, r);
+        using (var b = new SolidBrush(Color.FromArgb(105, 255, 255, 255))) g.FillEllipse(b, r);
         using var pen = new Pen(Color.FromArgb(255, 24, 24, 27), 2.6f)
         { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         g.DrawLines(pen, new[]
@@ -444,7 +601,7 @@ public sealed class PillForm : Form
         if (r.Contains(_hover))
         {
             using var path = Rounded(r, 6);
-            using var b = new SolidBrush(Color.FromArgb(110, 255, 255, 255));
+            using var b = new SolidBrush(Color.FromArgb(72, 255, 255, 255));
             g.FillPath(b, path);
             using var pen = new Pen(Color.FromArgb(180, 255, 255, 255), 1f);
             g.DrawPath(pen, path);
@@ -524,7 +681,7 @@ public sealed class PillForm : Form
             var (x, y) = PillLogic.ClampPosition(
                 Location.X + e.X - _dragOffset.X,
                 Location.Y + e.Y - _dragOffset.Y,
-                wa.X, wa.Y, wa.Width, wa.Height, Width);
+                wa.X, wa.Y, wa.Width, wa.Height, Width, Height, ScaledBottomMargin);
             Location = new Point(x, y);
             return;
         }
@@ -533,7 +690,11 @@ public sealed class PillForm : Form
             (ShowGearHide && (GearRect.Contains(e.Location) || HideRect.Contains(e.Location))) ||
             (_mode != PillMode.Transcribing && MicRect.Contains(e.Location));
         Cursor = overButton ? Cursors.Hand : Cursors.SizeAll;
-        if (_hover != e.Location) { _hover = e.Location; Invalidate(); }
+        bool wasOver = (_mode == PillMode.Transcribing && CancelRect.Contains(_hover)) ||
+            (ShowGearHide && (GearRect.Contains(_hover) || HideRect.Contains(_hover)));
+        _hover = e.Location;
+        if (wasOver != (ShowGearHide && (GearRect.Contains(e.Location) || HideRect.Contains(e.Location))))
+            Invalidate();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -541,6 +702,12 @@ public sealed class PillForm : Form
         if (!_dragging) return;
         _dragging = false;
         PositionChanged?.Invoke(Location);
+        // Backdrop changed with the move: recapture (one hidden frame).
+        Hide();
+        CaptureBackdrop();
+        Show();
+        TopMost = true;
+        Invalidate();
     }
 
     protected override void OnMouseLeave(EventArgs e)

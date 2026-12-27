@@ -561,7 +561,14 @@ public static class GlassBlur
                 Marshal.StructureToPtr(accent, ptr, false);
                 var data = new WindowCompositionAttributeData
                 { Attribute = WCA_ACCENT_POLICY, Data = ptr, SizeOfData = size };
-                return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+                if (SetWindowCompositionAttribute(hwnd, ref data) != 0)
+                { Log.Write("Popup blur: acrylic"); return true; }
+                // Fallback: plain blur-behind (still Gaussian).
+                accent.AccentState = ACCENT_ENABLE_BLURBEHIND;
+                Marshal.StructureToPtr(accent, ptr, false);
+                bool blur = SetWindowCompositionAttribute(hwnd, ref data) != 0;
+                Log.Write("Popup blur: " + (blur ? "blur-behind fallback" : "none, translucent glass only"));
+                return blur;
             }
             finally { Marshal.FreeHGlobal(ptr); }
         }

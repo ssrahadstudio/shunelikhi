@@ -22,7 +22,15 @@ public enum PillVisibility { OnlyWhileDictating, AlwaysVisible }
 /// test suite can verify it without a Windows GUI.
 public static class PillLogic
 {
-    public const int Height = 52;
+    // Full window height incl. shadow pad: bar only / with live card.
+    // (Was a stale 52 from the old pill, which placed the real 92-176px
+    // window partly inside the taskbar — only its head was visible.)
+    public const int Height = 92;
+    public const int HeightWithLive = 176;
+    /// Comfortable gap between popup bottom and taskbar top (at 96 DPI;
+    /// callers scale by DPI). Rise animation starts 14px below target,
+    /// so it still never dips into the taskbar.
+    public const int BottomMargin = 28;
 
     public static PillMode ModeFor(bool recording, bool busy) =>
         recording ? PillMode.Listening
@@ -44,11 +52,15 @@ public static class PillLogic
         };
     }
 
-    /// Default spot: centred horizontally, just above the taskbar.
+    /// Default spot: centred horizontally, clearly above the taskbar.
+    /// work* is the screen WorkingArea (already excludes the taskbar);
+    /// pillHeight is the FULL window height incl. live card + pad, so
+    /// the whole popup + card sit above the taskbar with margin.
     public static (int X, int Y) DefaultPosition(
-        int workX, int workY, int workWidth, int workHeight, int pillWidth) =>
+        int workX, int workY, int workWidth, int workHeight, int pillWidth,
+        int pillHeight = HeightWithLive, int bottomMargin = BottomMargin) =>
         (workX + Math.Max(0, (workWidth - pillWidth) / 2),
-         workY + Math.Max(0, workHeight - Height - 16));
+         workY + Math.Max(0, workHeight - pillHeight - bottomMargin));
 
     /// Should the bar be on screen right now?
     /// Listening/Transcribing always show (a new dictation overrides
@@ -68,9 +80,11 @@ public static class PillLogic
 
     /// Keep a remembered/dragged position inside the working area.
     public static (int X, int Y) ClampPosition(
-        int x, int y, int workX, int workY, int workWidth, int workHeight, int pillWidth) =>
+        int x, int y, int workX, int workY, int workWidth, int workHeight, int pillWidth,
+        int pillHeight = HeightWithLive, int bottomMargin = BottomMargin) =>
         (Math.Clamp(x, workX, Math.Max(workX, workX + workWidth - pillWidth)),
-         Math.Clamp(y, workY, Math.Max(workY, workY + workHeight - Height)));
+         Math.Clamp(y, workY,
+             Math.Max(workY, workY + workHeight - pillHeight - bottomMargin)));
 }
 
 public sealed class Settings
