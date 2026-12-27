@@ -9,7 +9,7 @@ Unicode True
 !include "LogicLib.nsh"
 
 !define APPNAME "ShuneLikhi"
-!define APPVERSION "2.4.0"
+!define APPVERSION "2.5.2"
 !define PUBLISHER "Sami"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -22,12 +22,12 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APPNAME}"
 InstallDirRegKey HKCU "${UNINSTKEY}" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor zlib
 BrandingText "Made by Sami"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "2.4.0.0"
+VIProductVersion "2.5.2.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "FileDescription" "${APPNAME} Setup — Bangla and English voice typing"
 VIAddVersionKey "FileVersion" "${APPVERSION}"
@@ -61,17 +61,50 @@ VIAddVersionKey "LegalCopyright" "Made by Sami. MIT License."
 
 !insertmacro MUI_LANGUAGE "English"
 
+
+; v2.5.2 upgrade fix: close the running app AND its own WebView2 child
+; processes (matched by path under $INSTDIR\WebView2Runtime only, so
+; the user's Edge browser / other apps are never touched) and wait
+; until runtime DLLs are unlocked. Works for any install dir (D:\...).
+; Settings/key/history in %LOCALAPPDATA%\ShuneLikhi are never touched.
+!macro CloseRunningApp UN
+Function ${UN}CloseRunningApp
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "close-running.ps1"
+  retryClose:
+    nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\close-running.ps1" -InstallDir "$INSTDIR"'
+    Pop $0
+    StrCmp $0 "0" closeDone
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+      "ShuneLikhi এখনো চলছে, তাই পুরনো ফাইল বদলানো যাচ্ছে না।$\r$\nTray থেকে ShuneLikhi বন্ধ করে Retry চাপুন।$\r$\n$\r$\nShuneLikhi is still running, so its files cannot be replaced yet.$\r$\nPlease close ShuneLikhi from the system tray, then click Retry." \
+      IDRETRY retryClose
+    Abort
+  closeDone:
+FunctionEnd
+!macroend
+!insertmacro CloseRunningApp ""
+!insertmacro CloseRunningApp "un."
+
 Function .onInit
-  ; Close a running copy (portable or installed) so files can be replaced.
-  ; Settings in %LOCALAPPDATA%\ShuneLikhi are not touched.
-  nsExec::ExecToLog 'taskkill /IM ${APPNAME}.exe /F'
-  Sleep 500
+  ; Closing the running copy happens in SecMain, after the install
+  ; directory is known (it may be D:\ShuneLikhi etc.).
 FunctionEnd
 
 Section "${APPNAME} (required)" SecMain
   SectionIn RO
+  Call CloseRunningApp
   SetOutPath "$INSTDIR"
   File "..\publish\${APPNAME}.exe"
+  ; Bundled WebView2 Fixed Version runtime (v2.5): the UI is HTML/CSS/JS
+  ; rendered by WebView2, exactly like the approved preview. Bundling the
+  ; runtime means it works on any Windows laptop, installed runtime or not.
+  ; This makes Setup large (~450 MB) — Sami approved the size for a
+  ; bug-free UI. Settings/key/history in %LOCALAPPDATA%\ShuneLikhi are
+  ; never touched, so upgrading over a broken older copy is safe.
+  SetOutPath "$INSTDIR\WebView2Runtime"
+  File /r "..\webview2-runtime\extracted\Microsoft.WebView2.FixedVersionRuntime.159.0.4402.78.x64\*.*"
+  SetOutPath "$INSTDIR"
   File "..\LICENSE"
   File "..\README.md"
 
@@ -92,8 +125,8 @@ Section "${APPNAME} (required)" SecMain
   WriteRegStr HKCU "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
-  ; Estimated size in KB (app exe is about 72 MB)
-  WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" 73000
+  ; Estimated size in KB (app ~70 MB + bundled WebView2 runtime ~940 MB)
+  WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" 1010000
 
   ; Auto-start ON by default (v2.3): always write the per-user Run
   ; entry pointing at the installed exe with /tray (quiet tray start,
@@ -115,11 +148,11 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function un.onInit
-  nsExec::ExecToLog 'taskkill /IM ${APPNAME}.exe /F'
-  Sleep 500
 FunctionEnd
 
 Section "Uninstall"
+  Call un.CloseRunningApp
+  RMDir /r "$INSTDIR\WebView2Runtime"
   Delete "$INSTDIR\${APPNAME}.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\README.md"
