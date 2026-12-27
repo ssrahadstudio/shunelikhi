@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ShuneLikhi</AssemblyName>
+    <RootNamespace>ShuneLikhi</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>2.4.0</Version>
+    <Product>ShuneLikhi</Product>
+    <Company>SS Rahad Studio</Company>
+    <Description>ShuneLikhi — Bangla and English voice typing with your own free API key</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Sami's sidebar fonts, embedded (SIL OFL 1.1, see README) -->
+    <EmbeddedResource Include="fonts\FjallaOne.ttf" />
+    <EmbeddedResource Include="fonts\LobsterTwo.ttf" />
+    <EmbeddedResource Include="fonts\Galada.ttf" />
+  </ItemGroup>
+</Project>
