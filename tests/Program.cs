@@ -342,7 +342,8 @@ Eq("usage reset clears groq", usage2.ForDay("2026-12-25").groq, 0);
     Eq("pill mode ready", PillLogic.ModeFor(false, false), PillMode.Ready);
     Eq("pill mode listening", PillLogic.ModeFor(true, false), PillMode.Listening);
     Eq("pill mode transcribing", PillLogic.ModeFor(false, true), PillMode.Transcribing);
-    Eq("pill height compact", PillLogic.Height, 52);
+    Eq("pill full window height", PillLogic.Height, 92);
+    Eq("pill height with live card", PillLogic.HeightWithLive, 176);
     Check("pill ready compact", PillLogic.WidthFor(PillMode.Ready, "Right Alt ধরে বাংলায় বলো") <= 340);
     Check("pill transcribing smallest", PillLogic.WidthFor(PillMode.Transcribing, "Transcribing...") <= 300);
     Check("pill error capped", PillLogic.WidthFor(PillMode.Error, new string('x', 200)) <= 430);
@@ -350,10 +351,26 @@ Eq("usage reset clears groq", usage2.ForDay("2026-12-25").groq, 0);
         > PillLogic.WidthFor(PillMode.Done, "লেখা বসেছে"));
     var (dx, dy) = PillLogic.DefaultPosition(0, 0, 1920, 1040, 340);
     Eq("pill default centred x", dx, (1920 - 340) / 2);
-    Eq("pill default above taskbar y", dy, 1040 - PillLogic.Height - 16);
+    Eq("pill default above taskbar y", dy, 1040 - PillLogic.HeightWithLive - PillLogic.BottomMargin);
+    // Position math across resolutions/DPI: popup bottom must stay
+    // BottomMargin (DPI-scaled) above working-area bottom (= taskbar
+    // top), with live card height, and rise start (+14) still clear.
+    foreach (var (ww, wh, dpi) in new[] { (1920, 1040, 96), (1366, 728, 96),
+             (1536, 816, 120), (1280, 680, 144), (2560, 1400, 96) })
+    {
+        int margin = (int)Math.Round(PillLogic.BottomMargin * dpi / 96.0);
+        var (_, py) = PillLogic.DefaultPosition(0, 0, ww, wh, 488,
+            PillLogic.Height, margin);
+        Eq($"pill bottom margin {ww}x{wh}@{dpi}dpi",
+           wh - (py + PillLogic.Height), margin);
+        int liveTop = py + PillLogic.Height - PillLogic.HeightWithLive;
+        Check($"pill live card on-screen {ww}x{wh}@{dpi}dpi", liveTop >= 0);
+        Check($"pill rise start clears taskbar {ww}x{wh}@{dpi}dpi",
+              py + 14 + PillLogic.Height <= wh);
+    }
     var (cx, cy) = PillLogic.ClampPosition(-500, 5000, 0, 0, 1920, 1040, 340);
     Eq("pill clamp left", cx, 0);
-    Eq("pill clamp bottom", cy, 1040 - PillLogic.Height);
+    Eq("pill clamp bottom", cy, 1040 - PillLogic.HeightWithLive - PillLogic.BottomMargin);
     var (cx2, cy2) = PillLogic.ClampPosition(5000, -500, 0, 0, 1920, 1040, 340);
     Eq("pill clamp right", cx2, 1920 - 340);
     Eq("pill clamp top", cy2, 0);
@@ -524,6 +541,74 @@ Eq("usage reset clears groq", usage2.ForDay("2026-12-25").groq, 0);
     Check("live bad rate no send", !LivePreviewLogic.ShouldSend(0, 99999, 10, 0));
     Check("english error messages", Core.MapHttpError(401, Provider.Gemini).Contains("API key")
         && Core.MapHttpError(429, Provider.Groq).Contains("limit"));
+}
+
+
+// ---------- v2.5 startup smoke: no transparent-background controls ----------
+// v2.4.2 crashed on Sami's laptop: "Control does not support transparent
+// background colors" (TableLayoutPanel/FlowLayoutPanel with
+// BackColor=Transparent). The WebView2 UI must never reintroduce a
+// WinForms control with a transparent background.
+{
+    string srcDir = Path.GetFullPath(Path.Combine(
+        AppContext.BaseDirectory, "..", "..", "..", "..", "src"));
+    if (!Directory.Exists(srcDir))
+        srcDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "src"));
+    string[] csFiles = Directory.Exists(srcDir)
+        ? Directory.GetFiles(srcDir, "*.cs") : Array.Empty<string>();
+    Check("smoke: source files found", csFiles.Length >= 5, srcDir);
+    foreach (string f in csFiles)
+    {
+        string code = File.ReadAllText(f);
+        Check("smoke: no transparent BackColor in " + Path.GetFileName(f),
+              !code.Contains("BackColor = Color.Transparent") &&
+              !code.Contains("BackColor=Color.Transparent"));
+    }
+    Check("smoke: UiControls.cs removed (glitchy custom painting gone)",
+          !File.Exists(Path.Combine(srcDir, "UiControls.cs")));
+    foreach (string ui in new[] { "index.html", "style.css", "app.js" })
+        Check("smoke: ui/" + ui + " exists",
+              File.Exists(Path.Combine(srcDir, "ui", ui)));
+    string bridge = File.ReadAllText(Path.Combine(srcDir, "WebBridge.cs"));
+    Check("smoke: bridge never sends full key to JS",
+          !bridge.Contains("geminiKey = _settings") && bridge.Contains("Masked("));
+    Check("smoke: UI init failure falls back gracefully",
+          bridge.Contains("ShowUiFallback") && bridge.Contains("WebView2 init failed"));
+    Check("smoke: bundled fixed runtime preferred",
+          bridge.Contains("WebView2Runtime") && bridge.Contains("msedgewebview2.exe"));
+    // v2.5.1 liquid-glass footer: premultiplied alpha DIB (GetHbitmap
+    // made the glass opaque = old dark pill), backdrop-blur capture,
+    // no acrylic accent on the layered window, black text.
+    string pill = File.ReadAllText(Path.Combine(srcDir, "PillForm.cs"));
+    Check("glass: premultiplied DIB section used",
+          pill.Contains("CreateDIBSection") && pill.Contains("PREMULTIPLIED"));
+    Check("glass: GetHbitmap not called",
+          !pill.Contains(".GetHbitmap("));
+    Check("glass: backdrop blur capture present",
+          pill.Contains("CaptureBackdrop") && pill.Contains("CopyFromScreen"));
+    Check("glass: no acrylic accent on layered window",
+          !pill.Contains("TryEnableAcrylic(Handle)"));
+    Check("glass: fallback is low-alpha, never opaque fill",
+          pill.Contains("FromArgb(72, 255, 255, 255)"));
+    // v2.5.2 installer upgrade fix: close app + own WebView2 children
+    // by install path, wait for DLL unlock, Bangla+English retry.
+    string installerDir = Path.Combine(srcDir, "..", "installer");
+    string nsi = File.ReadAllText(Path.Combine(installerDir, "shunelikhi.nsi"));
+    string closePs = File.ReadAllText(Path.Combine(installerDir, "close-running.ps1"));
+    Check("installer: version 2.5.2", nsi.Contains("\"2.5.2\""));
+    Check("installer: closes running app before writing",
+          nsi.Contains("Call CloseRunningApp") && nsi.Contains("close-running.ps1"));
+    Check("installer: Bangla+English retry message",
+          nsi.Contains("Tray") && nsi.Contains("Retry") && nsi.Contains("MB_RETRYCANCEL"));
+    Check("installer: no blind taskkill left", !nsi.Contains("taskkill"));
+    Check("installer: webview2 matched by runtime path only",
+          closePs.Contains("WebView2Runtime") && closePs.Contains("Test-UnderPath"));
+    Check("installer: graceful close before force",
+          closePs.Contains("CloseMainWindow") && closePs.Contains("Stop-Process"));
+    Check("installer: waits for dll unlock",
+          closePs.Contains("ffmpeg.dll") && closePs.Contains("dxcompiler.dll"));
+    Check("glass: live card placeholder shows at once",
+          pill.Contains("Listening\\u2026") || pill.Contains("Listening\u2026"));
 }
 
 Console.WriteLine($"\nRESULT: {passed} passed, {failed} failed");
