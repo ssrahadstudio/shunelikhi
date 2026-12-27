@@ -134,8 +134,19 @@ dotnet run --project tests/Tests.csproj -c Release
 The published `ShuneLikhi.exe` is a single self-contained file — end users
 need no Python, terminal, or runtime install.
 
-Build the installer (requires [NSIS](https://nsis.sourceforge.io/),
-after publishing as above so `publish/ShuneLikhi.exe` exists):
+The Home/Settings UI is HTML/CSS/JS (`src/ui/`) rendered by
+[WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) — the
+same technology as the approved design preview, so it matches exactly
+with no custom-painting glitches. The portable exe uses the installed
+Evergreen WebView2 runtime if present. The installer additionally
+bundles Microsoft's **Fixed Version runtime** so the UI works on any
+Windows laptop; that is why Setup is large (~450 MB). To build the
+installer, download the Fixed Version x64 `.cab` from the
+[WebView2 download page](https://developer.microsoft.com/en-us/microsoft-edge/webview2/),
+extract it with `expand -F:*` into
+`webview2-runtime/extracted/Microsoft.WebView2.FixedVersionRuntime.<version>.x64/`
+(update the version in `installer/shunelikhi.nsi` if it differs), then
+build with [NSIS](https://nsis.sourceforge.io/):
 
 ```powershell
 makensis installer/shunelikhi.nsi
@@ -158,6 +169,78 @@ untick করলেই হবে।
 ## License
 
 MIT — see [LICENSE](LICENSE). Made by Sami.
+
+## What's new in v2.5.2
+
+- **Installer upgrade fix** — updating over a running copy no longer
+  fails with "Error opening file for writing: ...\WebView2Runtime\
+  ffmpeg.dll". Setup now closes ShuneLikhi and only its own WebView2
+  processes (matched by install-folder path, so Edge and other apps
+  are untouched), waits until the runtime DLLs are unlocked, and if
+  they are still locked asks you in Bangla + English to close
+  ShuneLikhi from the tray and click Retry.
+- **Footer popup raised above the taskbar** — it sat too low (only
+  its head showed) because positioning used a stale 52px height for
+  the real 92-176px window. It now anchors by its bottom edge with
+  a clear DPI-scaled margin above the taskbar, live card included.
+  Home/Settings UI unchanged.
+
+## What's new in v2.5.1
+
+- **Footer popup is now true liquid glass** — the v2.5.0 popup still
+  looked like the old dark pill because its per-pixel alpha was lost
+  on the way to Windows. Fixed with premultiplied-alpha rendering
+  plus a real blurred backdrop (captured in memory only, never
+  saved): transparent glass pill, slight black tint, black text,
+  glass orb, Bengali/English chip, black wave bars, timer, and the
+  live-preview card above it. Home/Settings unchanged (100/100).
+
+## What's new in v2.5.0
+
+- **UI rebuilt in WebView2 (HTML/CSS/JS)** — the same technology the
+  approved preview was built in, so Home/Settings now match it
+  pixel-for-pixel: Mix C gradient, frosted glass cards, each section
+  tilts separately on hover, every button rises on hover and sinks on
+  press, inactive options are grey glass, active ones purple, ON/OFF
+  toggles, wide always-visible draggable scrollbar, embedded Fjalla
+  One / Lobster Two / Galada fonts.
+- **No more painting glitches** — the old custom-painted WinForms UI
+  (white boxes, lines through buttons, hard bubbles, and the v2.4.2
+  "transparent background" startup crash) is gone entirely. If the UI
+  ever fails to start, dictation/tray/hotkeys keep working and the log
+  says why.
+- **Bundled WebView2 Fixed Version runtime** in Setup, so it works
+  regardless of what is installed on the laptop. Setup is therefore
+  much bigger (~450 MB) — size traded for a bug-free UI.
+- Footer/popup unchanged in behaviour: transparent liquid glass,
+  black text, acrylic blur with logged fallback, live preview card.
+- Settings, API keys and history are preserved on upgrade, including
+  upgrading over the broken v2.4.2 install.
+
+## What's new in v2.4.2
+
+- **Glitch fix:** white rectangles/flicker around labels and buttons
+  gone (whole-window double buffering; every control paints its real
+  card/gradient backdrop). No line across buttons, no hard-edged
+  background bubbles — clean smooth Mix C gradient.
+- **Floating glass feel:** cards breathe gently on their own phase,
+  buttons rise smoothly on hover and sink on press, each section
+  responds separately.
+- **Clear inactive states:** unselected options (Offline, the other
+  provider, pill visibility) and OFF toggles are grey glass; active
+  ones are purple. Settings toggles are now ON/OFF switches.
+- **Footer:** full transparent liquid glass (no window-region clip,
+  no shine band), acrylic blur with blur-behind fallback (logged),
+  pulse-ring orb, ease-out rise with fade.
+
+## What's new in v2.4.1
+
+- **UI fix:** the installed app now matches the approved preview —
+  rich Mix C gradient background, frosted glass cards, bigger 3D
+  buttons that clearly lift on hover, and the embedded Fjalla One /
+  Lobster Two / Galada fonts load reliably (font loading is logged
+  to `shunelikhi.log`). Settings/Home text no longer overlaps or
+  clips.
 
 ## What's new in v2.4.0
 
